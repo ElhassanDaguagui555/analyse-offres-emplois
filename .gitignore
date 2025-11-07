@@ -1,0 +1,26 @@
+# Environnements virtuels
+venv/
+.env/
+
+# Caches et fichiers temporaires
+__pycache__/
+*.pyc
+*.pyo
+*.log
+
+# Spark cache
+spark-ivy-cache/
+
+# Fichiers de configuration système
+.DS_Store
+*.swp
+
+# Données ou fichiers volumineux
+data/
+datasets/
+*.csv
+*.parquet
+
+# Autres
+.idea/
+.vscode/
