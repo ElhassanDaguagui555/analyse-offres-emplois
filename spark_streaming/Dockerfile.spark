@@ -1,0 +1,34 @@
+FROM apache/spark:3.5.1-python3
+
+USER root
+
+# Installation des dépendances système
+RUN apt-get update && apt-get install -y \
+    python3-pip \
+    && rm -rf /var/lib/apt/lists/*
+
+
+RUN mkdir -p /home/spark/.ivy2 && chmod -R 777 /home/spark
+
+# Installation des dépendances Python
+RUN pip3 install --no-cache-dir \
+    pyspark \
+    kafka-python \
+    pymongo \
+    pandas \
+    numpy  
+   
+
+# Créer le répertoire de travail
+RUN mkdir -p /opt/spark/work-dir && \
+    mkdir -p /tmp/spark_checkpoints && \
+    chmod -R 777 /tmp/spark_checkpoints
+
+WORKDIR /opt/spark/work-dir
+
+# Créer l'utilisateur spark si nécessaire
+RUN useradd -m -s /bin/bash spark || true && \
+    chown -R spark:spark /opt/spark && \
+    chown -R spark:spark /tmp/spark_checkpoints
+
+USER spark

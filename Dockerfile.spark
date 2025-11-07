@@ -1,0 +1,32 @@
+# ============================
+# Custom Spark Image (PRO MODE)
+# Preloaded with Kafka + Mongo connectors
+# ============================
+FROM bitnami/spark:3.4.1
+
+
+
+USER root
+
+# Create directory for Spark extra JARs
+RUN mkdir -p /opt/spark/jars
+
+# Download Mongo Spark Connector (make sure version matches Spark/Scala)
+# Spark 3.5.x --> Scala 2.12
+RUN wget -q https://repo1.maven.org/maven2/org/mongodb/spark/mongo-spark-connector_2.12/10.1.1/mongo-spark-connector_2.12-10.1.1.jar -P /opt/spark/jars/
+
+# Download Kafka Connector for Spark SQL
+RUN wget -q https://repo1.maven.org/maven2/org/apache/spark/spark-sql-kafka-0-10_2.12/3.5.1/spark-sql-kafka-0-10_2.12-3.5.1.jar -P /opt/spark/jars/
+
+# (Optional but recommended) Kafka client and related dependencies
+RUN wget -q https://repo1.maven.org/maven2/org/apache/kafka/kafka-clients/3.5.1/kafka-clients-3.5.1.jar -P /opt/spark/jars/
+RUN wget -q https://repo1.maven.org/maven2/org/lz4/lz4-java/1.8.0/lz4-java-1.8.0.jar -P /opt/spark/jars/
+RUN wget -q https://repo1.maven.org/maven2/org/xerial/snappy/snappy-java/1.1.10.5/snappy-java-1.1.10.5.jar -P /opt/spark/jars/
+
+USER root
+RUN pip install --no-cache-dir pandas numpy
+USER spark
+
+
+# Make sure permissions are OK
+RUN chmod -R 777 /opt/spark/jars

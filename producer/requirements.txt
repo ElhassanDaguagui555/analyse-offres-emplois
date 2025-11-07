@@ -1,0 +1,5 @@
+kafka-python
+selenium
+beautifulsoup4
+lxml
+requests

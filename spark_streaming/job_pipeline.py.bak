@@ -1,0 +1,122 @@
+import os
+import re
+from pyspark.sql import SparkSession
+from pyspark.sql.functions import *
+from pyspark.sql.types import *
+from pyspark.ml.feature import VectorAssembler
+from pyspark.ml.regression import LinearRegression
+from pyspark.ml import Pipeline
+from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
+
+# ==================== CONFIGURATION ====================
+KAFKA_BOOTSTRAP = "kafka:9092"
+MONGO_URI = "mongodb://root:rootpassword@mongodb:27017/"
+CHECKPOINT_LOCATION = "/tmp/spark_checkpoints/job_pipeline_ds"
+
+# ==================== SCHÉMA KAFKA ====================
+schema = StructType([
+    StructField("title", StringType(), True),
+    StructField("company", StringType(), True),
+    StructField("location", StringType(), True),
+    StructField("salary", StringType(), True),
+    StructField("date_posted", StringType(), True),
+    StructField("description", StringType(), True),
+    StructField("url", StringType(), True),
+    StructField("scraped_at", StringType(), True),
+    StructField("sentiment_score", DoubleType(), True),
+    StructField("top_skills", ArrayType(StringType()), True),
+    StructField("predicted_salary", DoubleType(), True)
+])
+
+# ==================== SPARK SESSION ====================
+def create_spark_session():
+    return SparkSession.builder \
+        .appName("JobPipelineDS") \
+        .master("spark://spark-master:7077") \
+        .config("spark.executor.memory", "1g") \
+        .config("spark.jars.packages",
+                "org.apache.spark:spark-sql-kafka-0-10_2.12:3.4.1,"
+                "org.mongodb.spark:mongo-spark-connector_2.12:10.1.1") \
+        .config("spark.mongodb.write.connection.uri", MONGO_URI) \
+        .config("spark.mongodb.read.connection.uri", MONGO_URI) \
+        .getOrCreate()
+
+# ==================== UDFs ====================
+analyzer = SentimentIntensityAnalyzer()
+def analyze_sentiment(text):
+    return analyzer.polarity_scores(str(text))['compound']
+sentiment_udf = udf(analyze_sentiment, DoubleType())
+
+skills_list = ["python", "sql", "machine learning", "aws", "docker", "spark", "kafka", "tensorflow", "pytorch"]
+def extract_skills(text):
+    text_lower = str(text).lower()
+    found = [skill for skill in skills_list if re.search(r'\b' + re.escape(skill) + r'\b', text_lower)]
+    return found[:3]
+skills_udf = udf(extract_skills, ArrayType(StringType()))
+
+# ==================== MODÈLE SALAIRE ====================
+def train_salary_model(df):
+    assembler = VectorAssembler(inputCols=["desc_length", "num_skills"], outputCol="features")
+    lr = LinearRegression(featuresCol="features", labelCol="salary_numeric")
+    pipeline = Pipeline(stages=[assembler, lr])
+
+    training_df = df \
+        .withColumn("desc_length", length(col("description"))) \
+        .withColumn("num_skills", size(col("top_skills"))) \
+        .withColumn("salary_numeric",
+                    when(col("salary").rlike(r'(\d+)k'), regexp_extract(col("salary"), r'(\d+)k', 1).cast("double") * 1000)
+                    .otherwise(50000.0))
+
+    model = pipeline.fit(training_df.na.drop())
+    return model
+
+# ==================== TRAITEMENT ====================
+def process_dataframe(df):
+    df = df.filter(col("title").isNotNull() & col("description").isNotNull())
+    df = df.withColumn("title_clean", trim(regexp_replace(col("title"), r'\s+', ' '))) \
+           .withColumn("job_category",
+                       when(col("title").rlike("data engineer"), "Data Engineering")
+                       .otherwise("Other"))
+    df = df.withColumn("sentiment_score", sentiment_udf(col("description"))) \
+           .withColumn("top_skills", skills_udf(col("description")))
+    model = train_salary_model(df)
+    df = model.transform(df).withColumnRenamed("prediction", "predicted_salary")
+    df = df.withColumn("processed_at", current_timestamp())
+    return df.select(
+        "title", "company", "location", "salary", "date_posted", "description", "url",
+        "scraped_at", "title_clean", "job_category", "sentiment_score", "top_skills",
+        "predicted_salary", "processed_at"
+    )
+
+# ==================== MAIN ====================
+def main():
+    spark = create_spark_session()
+    spark.sparkContext.setLogLevel("WARN")
+    print("SPARK SESSION STARTED")
+
+    df = spark.readStream \
+        .format("kafka") \
+        .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP) \
+        .option("subscribe", "job_offers") \
+        .option("startingOffsets", "latest") \
+        .load()
+
+    json_df = df.select(from_json(col("value").cast("string"), schema).alias("data")) \
+                .select("data.*")
+
+    processed_df = process_dataframe(json_df)
+
+    print("SPARK STREAMING STARTED - Writing to MongoDB")
+
+    query = processed_df.writeStream \
+        .outputMode("append") \
+        .format("mongo") \
+        .option("uri", "mongodb://root:rootpassword@mongo:27017/jobs.raw") \
+        .option("checkpointLocation", CHECKPOINT_LOCATION) \
+        .trigger(processingTime="30 seconds") \
+        .start()
+
+    query.awaitTermination()
+
+if __name__ == "__main__":
+    main()
